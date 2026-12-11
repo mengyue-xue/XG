@@ -178,7 +178,7 @@ with left_col:
 with right_col:
     st.markdown('<div class="main-title">Colistimethate Sodium (CMS)<br>Target Attainment Predictor</div>',
                 unsafe_allow_html=True)
-    st.markdown('<div class="sub-title">多黏菌素E甲磺酸钠达标风险预测模型 · 随机森林（Boruta Confirmed 9 协变量）</div>',
+    st.markdown('<div class="sub-title">多黏菌素E甲磺酸钠达标风险预测</div>',
                 unsafe_allow_html=True)
 
     predict_btn = st.button("Predict Target Attainment ／ 预测是否达标", use_container_width=True)
@@ -196,18 +196,22 @@ with right_col:
 
         if attained:
             card_cls = "verdict-yes"
-            verdict_head = "达标 YES · Predicted Attainment"
+            verdict_head = "预测判定 ／ Prediction Result"
+            verdict_big = "达标 YES"
             verdict_tip = "该患者达标可能性较高，可按常规方案给药并维持随访监测。"
         else:
             card_cls = "verdict-no"
-            verdict_head = "不达标 NO · Predicted Non-attainment"
+            verdict_head = "预测判定 ／ Prediction Result"
+            verdict_big = "不达标 NO"
             verdict_tip = "该患者不达标风险较高，建议密切治疗药物监测并考虑个体化剂量调整。"
 
         st.markdown(
             f'<div class="verdict-card {card_cls}">'
             f'<div class="verdict-head">{verdict_head}</div>'
-            f'<div class="verdict-big">达标概率 {prob_yes:.2%}</div>'
-            f'<div class="verdict-sub">不达标概率 {prob_no:.2%}　｜　判定阈值 {THRESHOLD:.2f}</div>'
+            f'<div class="verdict-big">{verdict_big}</div>'
+            f'<div class="verdict-sub">达标概率 (Yes) = <b>{prob_yes:.2%}</b>'
+            f'　｜　不达标概率 (No) = <b>{prob_no:.2%}</b>'
+            f'　｜　判定阈值 = {THRESHOLD:.2f}</div>'
             f'<div class="verdict-bar"><i style="width:{prob_yes * 100:.2f}%"></i></div>'
             f'<div class="verdict-tip">{verdict_tip}</div>'
             f'</div>',
@@ -270,10 +274,3 @@ with right_col:
         '<b>Disclaimer</b>: For research demonstration only; not a substitute for clinical judgment.</div>',
         unsafe_allow_html=True,
     )
-
-    with st.expander("模型信息 / Model details"):
-        st.write(f"- 算法：Random Forest（400 棵树）")
-        st.write(f"- 特征（9）：{', '.join(FEATURE_COLS)}")
-        st.write("- 验证集 AUC：0.794（95%CI 0.646–0.919）")
-        st.write("- 默认阈值 0.50：敏感度 0.865，特异度 0.600，准确度 0.772")
-        st.write("- 说明：DeLong 检验各模型间差异均无统计学意义（P>0.05）")
