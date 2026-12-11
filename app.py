@@ -1,0 +1,245 @@
+import warnings
+warnings.filterwarnings("ignore")
+
+import os
+import streamlit as st
+import joblib
+import pandas as pd
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import shap
+
+# ===================== 页面配置 =====================
+st.set_page_config(
+    page_title="多黏菌素E甲磺酸钠达标风险预测模型",
+    page_icon=":pill:",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
+plt.rcParams["font.family"] = "Times New Roman"
+plt.rcParams["axes.unicode_minus"] = False
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# 最终模型：Boruta Confirmed 9 个协变量，顺序必须与训练时完全一致
+FEATURE_COLS = ["CL", "BUN", "Cr", "TBIL", "PLT", "Lymphocyte", "Weight", "BMI", "ALB"]
+
+# 默认判定阈值（与第四章结果一致：敏感度 0.865 / 特异度 0.600）
+THRESHOLD = 0.50
+
+# 各输入的推荐取值范围（基于训练集 145 条的四分位与极值，仅作输入约束）
+INPUT_SPEC = {
+    "CL":         dict(label="CL 清除率 (L/h)",          value=3.06,  min=0.0,  max=20.0,  step=0.01, fmt="%.2f"),
+    "BUN":        dict(label="BUN 尿素氮 (mmol/L)",      value=11.34, min=0.0,  max=300.0, step=0.01, fmt="%.2f"),
+    "Cr":         dict(label="Cr 肌酐 (μmol/L)",         value=78.5,  min=0.0,  max=600.0, step=0.1,  fmt="%.1f"),
+    "TBIL":       dict(label="TBIL 总胆红素 (μmol/L)",   value=13.3,  min=0.0,  max=200.0, step=0.1,  fmt="%.1f"),
+    "PLT":        dict(label="PLT 血小板 (10⁹/L)",       value=223.0, min=0.0,  max=1200.0,step=1.0,  fmt="%.0f"),
+    "Lymphocyte": dict(label="Lymphocyte 淋巴细胞 (10⁹/L)", value=0.97, min=0.0, max=10.0, step=0.01, fmt="%.2f"),
+    "Weight":     dict(label="Weight 体重 (kg)",         value=70.0,  min=10.0, max=150.0, step=0.5,  fmt="%.1f"),
+    "BMI":        dict(label="BMI 体质指数 (kg/m²)",     value=23.7,  min=10.0, max=60.0,  step=0.1,  fmt="%.1f"),
+    "ALB":        dict(label="ALB 白蛋白 (g/L)",         value=30.3,  min=5.0,  max=90.0,  step=0.1,  fmt="%.1f"),
+}
+
+# ===================== 样式 =====================
+PAGE_CSS = """
+<style>
+  .stApp { background: #f6f8fb; }
+  .block-container { padding-top: 1.6rem; padding-bottom: 2rem; max-width: 1500px; }
+
+  /* 输入侧浅灰卡片（纯 CSS 定位左栏，不包裹组件树，避免 rerun 时 DOM 冲突） */
+  [data-testid="stHorizontalBlock"]:has([data-testid="stNumberInput"]) > [data-testid="stColumn"]:first-child {
+    background: #eef2f7;
+    border-radius: 16px;
+    padding: 26px 26px 30px 26px;
+  }
+  .input-title {
+    font-family: 'Times New Roman', 'Microsoft YaHei', serif;
+    font-weight: 700;
+    font-size: 1.05rem;
+    color: #37474f;
+    margin-bottom: 18px;
+  }
+  .main-title {
+    font-family: 'Times New Roman', 'Microsoft YaHei', serif;
+    font-weight: 800;
+    font-size: 2.55rem;
+    line-height: 1.12;
+    color: #263238;
+    margin: 4px 0 10px 0;
+    letter-spacing: -0.5px;
+  }
+  .sub-title { color: #607d8b; font-size: 0.95rem; margin-bottom: 22px; }
+
+  /* 数字输入框 */
+  [data-testid="stNumberInput"] > div {
+    background: #ffffff;
+    border: 1px solid #d7dee6;
+    border-radius: 9px;
+  }
+  [data-testid="stNumberInput"] label { font-family: 'Times New Roman','Microsoft YaHei',serif; color: #455a64; font-size: 0.92rem; }
+
+  /* 预测按钮 */
+  .stButton > button {
+    border: 1.5px solid #b0bec5;
+    border-radius: 24px;
+    background: #ffffff;
+    color: #263238;
+    font-family: 'Times New Roman','Microsoft YaHei',serif;
+    font-weight: 600;
+    padding: 0.55rem 1.2rem;
+    transition: all .2s;
+  }
+  .stButton > button:hover {
+    border-color: #1f4e79; color: #1f4e79; background: #f2f7fc;
+  }
+
+  .section-title {
+    font-family: 'Times New Roman','Microsoft YaHei',serif;
+    font-weight: 700; font-size: 1.35rem; color: #263238; margin: 22px 0 6px 0;
+  }
+  .result-line {
+    font-family: 'Times New Roman','Microsoft YaHei',serif;
+    font-size: 1.05rem; color: #37474f; margin: 4px 0;
+  }
+  .note {
+    font-family: 'Times New Roman','Microsoft YaHei',serif;
+    font-size: 0.88rem; color: #607d8b; line-height: 1.6; margin-top: 14px;
+  }
+  hr { border: 0; border-top: 1px solid #e0e6ed; margin: 20px 0; }
+</style>
+"""
+st.markdown(PAGE_CSS, unsafe_allow_html=True)
+
+
+# ===================== 加载模型 =====================
+@st.cache_resource
+def load_model():
+    return joblib.load(os.path.join(BASE_DIR, "rf_model.pkl"))
+
+model = load_model()
+
+
+# ===================== 布局：左输入 / 右结果 =====================
+left_col, right_col = st.columns([1.0, 1.75], gap="large")
+
+with left_col:
+    st.markdown('<div class="input-title">Please enter the patient\'s details ／ 请填写患者指标</div>',
+                unsafe_allow_html=True)
+
+    values = {}
+    for feat in FEATURE_COLS:
+        spec = INPUT_SPEC[feat]
+        values[feat] = st.number_input(
+            spec["label"],
+            min_value=float(spec["min"]),
+            max_value=float(spec["max"]),
+            value=float(spec["value"]),
+            step=float(spec["step"]),
+            format=spec["fmt"],
+            key=f"in_{feat}",
+        )
+
+with right_col:
+    st.markdown('<div class="main-title">Colistimethate Sodium (CMS)<br>Target Attainment Predictor</div>',
+                unsafe_allow_html=True)
+    st.markdown('<div class="sub-title">多黏菌素E甲磺酸钠达标风险预测模型 · 随机森林（Boruta Confirmed 9 协变量）</div>',
+                unsafe_allow_html=True)
+
+    predict_btn = st.button("Predict Target Attainment ／ 预测是否达标", use_container_width=True)
+
+    if predict_btn:
+        input_df = pd.DataFrame([[values[f] for f in FEATURE_COLS]], columns=FEATURE_COLS)
+
+        proba = model.predict_proba(input_df)[0]
+        prob_yes = float(proba[1])   # 类别 1 = 达标
+        prob_no = float(proba[0])    # 类别 0 = 不达标
+        attained = prob_yes >= THRESHOLD
+
+        st.markdown('<div class="section-title">📈 Predicted Result ／ 预测结果</div>',
+                    unsafe_allow_html=True)
+        st.markdown(
+            f'<div class="result-line">达标概率 (Yes) = <b>{prob_yes:.2%}</b>'
+            f'　｜　不达标概率 (No) = <b>{prob_no:.2%}</b></div>'
+            f'<div class="result-line">判定阈值 = {THRESHOLD:.2f}'
+            f'　｜　预测类别 = <b>{"达标 (Yes)" if attained else "不达标 (No)"}</b></div>',
+            unsafe_allow_html=True,
+        )
+        st.progress(prob_yes)
+
+        if attained:
+            st.success(
+                f"**判定：达标（Yes）** —— 该患者达标可能性较高（{prob_yes:.1%}），"
+                "可按常规方案给药并维持随访监测。"
+            )
+        else:
+            st.error(
+                f"**判定：不达标（No）** —— 该患者不达标风险较高（不达标概率 {prob_no:.1%}），"
+                "建议密切治疗药物监测，考虑个体化剂量调整。"
+            )
+
+        st.markdown("---")
+        st.markdown('<div class="section-title">🔍 SHAP Feature Importance ／ 特征贡献解释</div>',
+                    unsafe_allow_html=True)
+
+        try:
+            explainer = shap.TreeExplainer(model)
+            sv = explainer.shap_values(input_df, check_additivity=False)
+
+            # 统一取「类别 1 = 达标」的 SHAP 值，兼容不同 shap 版本返回结构
+            if isinstance(sv, list):
+                values_yes = np.asarray(sv[1])[0]
+                base = np.asarray(explainer.expected_value)[1]
+            else:
+                arr = np.asarray(sv)
+                if arr.ndim == 3:
+                    values_yes = arr[0, :, 1]
+                    base = np.asarray(explainer.expected_value)[1]
+                else:
+                    values_yes = arr[0]
+                    ev = np.asarray(explainer.expected_value).reshape(-1)
+                    base = ev[1] if ev.size > 1 else ev[0]
+
+            values_yes = np.asarray(values_yes).reshape(-1)
+            base = float(np.asarray(base).reshape(-1)[0])
+
+            explanation = shap.Explanation(
+                values=values_yes,
+                base_values=base,
+                data=input_df.values[0],
+                feature_names=FEATURE_COLS,
+            )
+
+            fig = plt.figure(figsize=(10, 5.2))
+            shap.waterfall_plot(explanation, max_display=9, show=False)
+            plt.tight_layout()
+            st.pyplot(fig)
+            plt.close(fig)
+        except Exception as e:
+            st.warning(f"瀑布图绘制失败：{e}")
+            st.info("可尝试在 requirements.txt 中固定 shap==0.46.0 后重新部署。")
+
+        st.markdown(
+            '<div class="note">💡 <b>Interpretation ／ 图释</b>：'
+            '红色条表示该指标使「达标」概率升高，蓝色条表示使「达标」概率降低；'
+            'E[f(X)] 为模型基线输出，f(x) 为该患者的最终模型输出。</div>',
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("---")
+    st.markdown(
+        '<div class="note">⚠️ <b>Attention please ／ 注意</b>：'
+        '本工具仅用于科研演示，不能替代临床判断。CL 由本研究的群体药代动力学最终模型估算，'
+        '实际决策须结合患者病情综合评估。<br>'
+        '<b>Disclaimer</b>: For research demonstration only; not a substitute for clinical judgment.</div>',
+        unsafe_allow_html=True,
+    )
+
+    with st.expander("模型信息 / Model details"):
+        st.write(f"- 算法：Random Forest（400 棵树）")
+        st.write(f"- 特征（9）：{', '.join(FEATURE_COLS)}")
+        st.write("- 验证集 AUC：0.794（95%CI 0.646–0.919）")
+        st.write("- 默认阈值 0.50：敏感度 0.865，特异度 0.600，准确度 0.772")
+        st.write("- 说明：DeLong 检验各模型间差异均无统计学意义（P>0.05）")
